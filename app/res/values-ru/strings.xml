@@ -2,6 +2,18 @@
 <!-- Machine-written, not reviewed by a native speaker yet: corrections welcome. -->
 <resources>
     <string name="app_name">Couch Curfew</string>
+    <string name="admin_title">Защита от удаления</string>
+    <string name="admin_unavailable">Недоступно</string>
+    <string name="admin_disabling">Ожидание снятия · выберите для повтора</string>
+    <string name="admin_retry_confirm">Снятие защиты ещё ожидается. Android может завершить предыдущий запрос. Повторить запрос?</string>
+    <string name="admin_remove_schedule">Перед снятием защиты удалите все интервалы расписания.</string>
+    <string name="admin_pending_block">Дождитесь подтверждения снятия защиты, прежде чем менять расписание или включать детский режим.</string>
+    <string name="admin_pending_save_failed">Не удалось сохранить состояние. Запрос на снятие не отправлен; проверьте статус.</string>
+    <string name="admin_turn_off_kids">Сначала выключите детский режим</string>
+    <string name="admin_explanation">Защищает от обычного удаления. Дополнительные политики устройства не запрашиваются.</string>
+    <string name="admin_activation_failed">Активация администратора недоступна на этом телевизоре</string>
+    <string name="admin_remove_confirm">Отключить защиту от удаления? После этого приложение можно будет удалить обычным способом.</string>
+    <string name="admin_remove_failed">Не удалось выключить защиту. Проверьте её статус.</string>
     <string name="service_description">Couch Curfew видит, какое приложение открыто, только его название, чтобы вести историю использования для своей панели, считать время в детском режиме и возвращать на главный экран, когда время вышло. Он никогда не читает содержимое экрана, а история никогда не покидает телевизор.</string>
     <string name="one_minute_left">Осталась 1 минута в %s</string>
     <string name="adb_unreachable">Couch Curfew не может подключиться к ADB телевизора: %s</string>

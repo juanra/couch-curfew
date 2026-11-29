@@ -139,6 +139,30 @@ final class Store {
 
     // MARK: - Kids mode: the schedule, and a parent's change that wins until the schedule's next boundary
 
+    /** Pending survives process death. A failed commit must never be followed by a removal call. */
+    boolean adminRemovalPending() { return p.getBoolean("adminRemovalPending", false); }
+    boolean markAdminRemovalPending() { return p.edit().putBoolean("adminRemovalPending", true).commit(); }
+    boolean clearAdminRemovalPending() {
+        if (p.edit().putBoolean("adminRemovalPending", false).commit()) return true;
+        // commit also changes the in-memory map on failure: restore the conservative state.
+        p.edit().putBoolean("adminRemovalPending", true).commit();
+        return false;
+    }
+
+    /** Malformed schedule data must not be mistaken for an empty schedule. */
+    boolean hasScheduleOrInvalid() {
+        try {
+            JSONArray a = new JSONArray(p.getString("windows", "[]"));
+            for (int i = 0; i < a.length(); i++) {
+                JSONObject o = a.getJSONObject(i);
+                o.getInt("days"); o.getInt("start"); o.getInt("end");
+            }
+            return a.length() != 0;
+        } catch (JSONException | ClassCastException e) {
+            return true;
+        }
+    }
+
     /** Kids mode right now. */
     boolean kidsMode() {
         migrateKids();
@@ -149,6 +173,7 @@ final class Store {
 
     /** A parent's switch: holds until the next start or end of a window (for good if there are no windows). */
     void kidsMode(boolean on) {
+        if (on && adminRemovalPending()) return;
         LocalDateTime until = Schedule.nextBoundary(windows(), LocalDateTime.now());
         p.edit().putBoolean("manual", on).putString("manualUntil", until == null ? "" : until.toString()).commit();
     }
@@ -177,6 +202,7 @@ final class Store {
 
     /** Saving the schedule drops a manual change, so the new schedule applies right away. */
     void windows(List<Schedule.Window> windows) {
+        if (adminRemovalPending()) return;
         JSONArray a = new JSONArray();
         try {
             for (Schedule.Window w : windows) a.put(new JSONObject().put("days", w.days).put("start", w.start).put("end", w.end));
