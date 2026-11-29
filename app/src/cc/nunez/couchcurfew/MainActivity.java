@@ -61,6 +61,18 @@ public class MainActivity extends Activity {
     private final List<AlertDialog> dialogs = new ArrayList<>();
     /** What had focus before a refresh (a package or one of the tags above), to put it back after. */
     private String focusTag;
+    private final android.os.Handler adminHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private boolean lastAdminPending;
+    private final Runnable adminUiCheck = new Runnable() {
+        @Override public void run() {
+            boolean pending = guard.store.adminRemovalPending();
+            if (pending != lastAdminPending) {
+                lastAdminPending = pending;
+                if (unlocked && screen.equals(PARENT)) refresh();
+            }
+            adminHandler.postDelayed(this, 2000);
+        }
+    };
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -72,12 +84,16 @@ public class MainActivity extends Activity {
 
     @Override protected void onStart() {
         super.onStart();
+        guard.watchAdminRemoval();
+        lastAdminPending = guard.store.adminRemovalPending();
+        adminHandler.postDelayed(adminUiCheck, 2000);
         refresh();
     }
 
     /** Leaving the screen locks the settings again, so a kid can't come back to them later. */
     @Override protected void onStop() {
         super.onStop();
+        adminHandler.removeCallbacksAndMessages(null);
         unlocked = false;
         screen = "";
         focusTag = null;
@@ -343,6 +359,10 @@ public class MainActivity extends Activity {
         list.addView(row(KIDS, null, getString(R.string.kids_mode), getString(kids ? R.string.state_on : R.string.state_off),
                 kids ? GREEN : MUTED, () -> {
                     // Kids mode without setup would show limits that nothing enforces: set up first, then turn it on.
+                    if (!kids && guard.store.adminRemovalPending()) {
+                        Toast.makeText(this, R.string.admin_pending_block, Toast.LENGTH_LONG).show();
+                        return;
+                    }
                     if (!kids && !guard.serviceEnabled()) setup(() -> setKidsMode(true));
                     else setKidsMode(!kids);
                 }));
@@ -362,6 +382,81 @@ public class MainActivity extends Activity {
         }, null)));
         boolean ready = guard.serviceEnabled();
         list.addView(row(SETUP, null, getString(ready ? R.string.setup_ok : R.string.setup_needed), "›", ready ? MUTED : CORAL, () -> setup(null)));
+        android.app.admin.DevicePolicyManager policy = (android.app.admin.DevicePolicyManager) getSystemService(DEVICE_POLICY_SERVICE);
+        android.content.ComponentName admin = new android.content.ComponentName(this, UninstallAdmin.class);
+        int status = policy == null ? R.string.admin_unavailable : guard.store.adminRemovalPending() ? R.string.admin_disabling
+                : policy.isAdminActive(admin) ? R.string.state_on : R.string.state_off;
+        list.addView(row("uninstall_guard", null, getString(R.string.admin_title), getString(status), MUTED,
+                () -> changeUninstallProtection(policy, admin)));
+    }
+
+    /** Device administrator prevents ordinary uninstallation, not access to device settings or ADB. */
+    private void changeUninstallProtection(android.app.admin.DevicePolicyManager policy, android.content.ComponentName admin) {
+        if (guard.store.kidsMode()) {
+            Toast.makeText(this, R.string.admin_turn_off_kids, Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (policy == null) {
+            Toast.makeText(this, R.string.admin_unavailable, Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (guard.store.adminRemovalPending()) {
+            // Settings are accessible only after the parent PIN. Never retry without confirmation.
+            AlertDialog retry = new AlertDialog.Builder(this)
+                    .setMessage(R.string.admin_retry_confirm)
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .setPositiveButton(android.R.string.ok, (d, which) -> requestAdminRemoval(policy, admin, true))
+                    .create();
+            dialogs.add(retry);
+            retry.show();
+            return;
+        }
+        if (!policy.isAdminActive(admin)) {
+            try {
+                Intent request = new Intent(android.app.admin.DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN);
+                request.putExtra(android.app.admin.DevicePolicyManager.EXTRA_DEVICE_ADMIN, admin);
+                request.putExtra(android.app.admin.DevicePolicyManager.EXTRA_ADD_EXPLANATION, getString(R.string.admin_explanation));
+                startActivity(request);
+            } catch (android.content.ActivityNotFoundException | SecurityException e) {
+                Toast.makeText(this, R.string.admin_activation_failed, Toast.LENGTH_LONG).show();
+            }
+            return;
+        }
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setMessage(R.string.admin_remove_confirm)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(android.R.string.ok, (d, which) -> requestAdminRemoval(policy, admin, false)).create();
+        dialogs.add(dialog);
+        dialog.show();
+    }
+
+    private void requestAdminRemoval(android.app.admin.DevicePolicyManager policy, android.content.ComponentName admin, boolean retry) {
+        if (!unlocked) return;
+        if (guard.store.kidsMode()) {
+            Toast.makeText(this, R.string.admin_turn_off_kids, Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (guard.store.hasScheduleOrInvalid()) {
+            Toast.makeText(this, R.string.admin_remove_schedule, Toast.LENGTH_LONG).show();
+            return;
+        }
+        // A stale confirmation must not start a new operation or retry after completion.
+        if (retry != guard.store.adminRemovalPending()) return;
+        if (!guard.store.markAdminRemovalPending()) {
+            Toast.makeText(this, R.string.admin_pending_save_failed, Toast.LENGTH_LONG).show();
+            guard.watchAdminRemoval();
+            refresh();
+            return;
+        }
+        try {
+            // Even an exception may leave the outcome unknown; only observed inactivity clears pending.
+            if (policy.isAdminActive(admin)) policy.removeActiveAdmin(admin);
+        } catch (RuntimeException e) {
+            android.util.Log.w(Guard.TAG, "administrator removal request failed; status remains pending", e);
+            Toast.makeText(this, R.string.admin_remove_failed, Toast.LENGTH_LONG).show();
+        }
+        guard.watchAdminRemoval();
+        refresh();
     }
 
     /** "Mon–Fri · 14:00–20:00", with "+1" when there are more windows. */
@@ -1018,6 +1113,10 @@ public class MainActivity extends Activity {
     }
 
     private void saveWindows(List<Schedule.Window> windows) {
+        if (guard.store.adminRemovalPending()) {
+            Toast.makeText(this, R.string.admin_pending_block, Toast.LENGTH_LONG).show();
+            return;
+        }
         guard.store.windows(windows);
         android.util.Log.i(Guard.TAG, "schedule saved: " + windows.size() + " window(s), kids mode " + (guard.store.kidsMode() ? "on" : "off"));
         guard.scheduleAlarm();
@@ -1026,6 +1125,10 @@ public class MainActivity extends Activity {
     }
 
     private void setKidsMode(boolean on) {
+        if (on && guard.store.adminRemovalPending()) {
+            Toast.makeText(this, R.string.admin_pending_block, Toast.LENGTH_LONG).show();
+            return;
+        }
         android.util.Log.i(Guard.TAG, "kids mode " + (on ? "on" : "off"));
         guard.store.kidsMode(on);
         guard.scheduleAlarm();

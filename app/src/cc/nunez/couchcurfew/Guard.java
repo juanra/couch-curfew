@@ -82,7 +82,32 @@ final class Guard {
         store = new Store(app);
         budget = store.loadBudget();
         history = new History(app);
+        watchAdminRemoval();
     }
+
+    /** Keeps checking while this process lives, independently of any Activity lifecycle. */
+    void watchAdminRemoval() {
+        main.removeCallbacks(adminRemovalCheck);
+        if (store.adminRemovalPending()) main.post(adminRemovalCheck);
+    }
+
+    private final Runnable adminRemovalCheck = new Runnable() {
+        @Override public void run() {
+            if (!store.adminRemovalPending()) return;
+            try {
+                android.app.admin.DevicePolicyManager policy = (android.app.admin.DevicePolicyManager)
+                        app.getSystemService(Context.DEVICE_POLICY_SERVICE);
+                android.content.ComponentName admin = new android.content.ComponentName(app, UninstallAdmin.class);
+                if (policy != null && !policy.isAdminActive(admin) && store.clearAdminRemovalPending()) {
+                    Log.i(TAG, "administrator removal observed");
+                    return;
+                }
+            } catch (RuntimeException e) {
+                Log.w(TAG, "administrator removal status unavailable", e);
+            }
+            main.postDelayed(this, 2000);
+        }
+    };
 
     /** The minute of the day on the TV's clock. */
     static int minute() {
