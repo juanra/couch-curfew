@@ -37,7 +37,7 @@ final class Guard {
     static final String PKG = "cc.nunez.couchcurfew";
     static final String SERVICE = PKG + "/" + PKG + ".GuardService";
     static final String ACTION_ALARM = PKG + ".ALARM";
-    private static final String PLAY_STORE = "com.android.vending";
+    private static final String PLAY_STORE = PlayProtection.PACKAGE;
     /** Package and component names that may go into a shell command; anything else is refused. */
     private static final Pattern SAFE_PACKAGE = Pattern.compile("[A-Za-z0-9_.]+");
     private static final Pattern SAFE_COMPONENT = Pattern.compile("[\\w.]+/[\\w.$]+");
@@ -61,7 +61,9 @@ final class Guard {
     /** The dialog message each package was last suspended with; empty after a restart, so the first apply sets them all. */
     private final java.util.Map<String, String> suspendedWith = new java.util.concurrent.ConcurrentHashMap<>();
 
-    private AccessibilityService service;
+    private volatile AccessibilityService service;
+    private volatile long serviceGeneration;
+    private final PlayProtection playProtection = new PlayProtection();
     private String foreground = "";
     private long since = SystemClock.elapsedRealtime();
     private boolean screenOn = true;
@@ -97,6 +99,7 @@ final class Guard {
     // MARK: - Events from the accessibility service (main thread)
 
     void attach(AccessibilityService s) {
+        serviceGeneration++;
         service = s;
         since = SystemClock.elapsedRealtime();
     }
@@ -105,16 +108,20 @@ final class Guard {
         if (service == s) {
             commit();
             service = null;
+            serviceGeneration++;
         }
     }
 
-    void onForeground(String pkg) {
-        if (pkg.equals(foreground)) return;
+    void onForeground(String pkg, Long eventTime) {
+        if (pkg.equals(foreground)) {
+            if (PlayProtection.shouldStop(pkg, store.kidsMode(), true)) kick(pkg, eventTime);
+            return;
+        }
         commit();
         foreground = pkg;
         Set<String> blocked = blockedNow();
         if (counted.contains(pkg)) Log.i(TAG, "in front: " + pkg + (store.kidsMode() ? ", counting" : ", kids mode off"));
-        if (blocked.contains(pkg)) kick(pkg);
+        if (blocked.contains(pkg)) kick(pkg, eventTime);
     }
 
     void onScreen(boolean on) {
@@ -160,7 +167,7 @@ final class Guard {
         store.saveBudget(budget);
         long left = budget.remainingMs(pkg, today, minute);
         if (left == 0) {
-            kick(pkg);
+            kick(pkg, null);
             reconcile(null);
         } else if (left <= Budget.MINUTE) {
             // One warning per limit: a total warns once, whichever app is in front.
@@ -216,10 +223,11 @@ final class Guard {
     }
 
     /** Back to the home screen, and the app closed if it is out of time. */
-    private void kick(final String pkg) {
+    private void kick(final String pkg, Long eventTime) {
         Log.i(TAG, "blocked: " + pkg);
         if (service != null) service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME);
         toast(message(pkg));
+        if (PlayProtection.shouldStop(pkg, store.kidsMode(), eventTime != null)) stopPlay(eventTime);
         boolean outOfTime = !locked().contains(pkg);
         if (outOfTime && SAFE_PACKAGE.matcher(pkg).matches()) {
             adbThread.execute(() -> {
@@ -230,6 +238,35 @@ final class Guard {
                 }
             });
         }
+    }
+
+    /** Only a fresh verified Play activity event may enqueue this, never the cached foreground at an alarm. */
+    private void stopPlay(final Long eventTime) {
+        final AccessibilityService owner = service;
+        final long generation = serviceGeneration;
+        if (owner == null || !store.kidsMode()
+                || !PlayProtection.isFresh(eventTime, SystemClock.uptimeMillis()) || !playProtection.begin()) return;
+        adbThread.execute(() -> {
+            try {
+                // Work can wait behind other ADB calls, and authentication can take time.
+                if (service != owner || serviceGeneration != generation || !store.kidsMode()
+                        || !PlayProtection.isFresh(eventTime, SystemClock.uptimeMillis())) return;
+                try (Adb adb = Adb.connect(app, 15_000, null)) {
+                    if (service != owner || serviceGeneration != generation || !store.kidsMode()
+                            || !PlayProtection.isFresh(eventTime, SystemClock.uptimeMillis())) return;
+                    if (!PlayProtection.succeeded(adb.shell(PlayProtection.COMMAND))) {
+                        throw new IOException("Play force-stop failed or returned no exit status");
+                    }
+                    adbErrorShown = false;
+                }
+            } catch (IOException | RuntimeException e) {
+                if (service == owner && serviceGeneration == generation && store.kidsMode()) {
+                    adbFailed(new IOException("Play force-stop unavailable"));
+                }
+            } finally {
+                playProtection.end();
+            }
+        });
     }
 
     /** What a kid sees on a blocked app: in the toast, and in Android's dialog when they open a suspended app. */
@@ -387,7 +424,7 @@ final class Guard {
         commit();
         pruneHistory();
         Log.i(TAG, "alarm: kids mode " + (store.kidsMode() ? "on" : "off"));
-        if (!foreground.isEmpty() && blockedNow().contains(foreground)) kick(foreground);
+        if (!foreground.isEmpty() && blockedNow().contains(foreground)) kick(foreground, null);
         reconcile(done);
         scheduleAlarm();
     }

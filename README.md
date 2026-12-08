@@ -171,6 +171,16 @@ Couch Curfew is a speed bump for young kids, not a lock for a determined teenage
 - **A glimpse of Settings**: it is sent home as it opens, not paused like a limited app. Pausing Settings would leave
   the TV stuck on Android's "app not available" dialog at every boot, since the placeholder home Android shows while
   booting lives in Settings.
+- **A glimpse of Play Store or every route into it.** A verified Play activity event in kids mode sends HOME and also
+  attempts an ADB `am force-stop com.android.vending`; Play is not suspended. Repeated events each send HOME, while
+  overlapping ADB attempts are coalesced. The alarm still sends HOME for the last known blocked app, which may be stale,
+  but does not force-stop Play on that cached information. Settings is never force-stopped by this Play safeguard.
+  Accessibility events can be delayed, missing or not recognized as activities; HOME can fail, and ADB can be disabled,
+  unauthorized, busy or fail. Only events with a valid uptime timestamp no more than 5 seconds old can request the Play
+  force-stop; queued work checks the event age, kids mode and service before and after connecting. A slow connection can
+  exceed the TTL and cause the stop to be skipped. Coalescing pending requests can also lose a newer event while an older
+  request is pending, including when that older request expires. HOME is not subject to this TTL. A mode or window change
+  can still race with a command already being sent. This is not absolute protection.
 
 ## Recovery
 

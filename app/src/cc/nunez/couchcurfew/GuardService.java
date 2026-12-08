@@ -62,7 +62,7 @@ public class GuardService extends AccessibilityService {
         if (guard == null || e.getEventType() != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return;
         if (e.getPackageName() == null || e.getClassName() == null) return;
         String pkg = e.getPackageName().toString(), cls = e.getClassName().toString();
-        if (isActivity(pkg, cls)) guard.onForeground(pkg);
+        if (isActivity(pkg, cls)) guard.onForeground(pkg, e.getEventTime());
     }
 
     private boolean isActivity(String pkg, String cls) {

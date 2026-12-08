@@ -243,6 +243,31 @@ public class RulesTest {
         check(year.length == 13 && year[12] == 15 && year[11] == 11 && year[0] == 0, "a year: a bar per calendar month, the first and last partial");
         check(Usage.peak(new long[24]) == -1 && Usage.peak(new long[]{0, 4, 9, 9, 1}) == 2, "the busiest hour is the first with the most time, none when empty");
 
+        check(PlayProtection.shouldStop("com.android.vending", true, true)
+                && !PlayProtection.shouldStop("com.android.vending", true, false)
+                && !PlayProtection.shouldStop("com.android.vending", false, true)
+                && !PlayProtection.shouldStop("com.android.tv.settings", true, true)
+                && !PlayProtection.shouldStop(null, true, true), "only a fresh Play event in kids mode qualifies, not a cached alarm");
+        long now = 20_000;
+        check(PlayProtection.isFresh(now - 1, now)
+                && PlayProtection.isFresh(now - PlayProtection.EVENT_TTL_MS, now), "fresh Play event, including TTL boundary");
+        check(!PlayProtection.isFresh(now - PlayProtection.EVENT_TTL_MS - 1, now), "stale Play event is rejected");
+        check(!PlayProtection.isFresh(now + 1, now), "future Play event is rejected");
+        check(!PlayProtection.isFresh(null, now) && !PlayProtection.isFresh(0L, now)
+                && !PlayProtection.isFresh(-1L, now), "missing, zero or negative Play event is rejected");
+        PlayProtection play = new PlayProtection();
+        check(play.begin() && !play.begin(), "Play ADB requests coalesce while pending");
+        play.end();
+        check(play.begin(), "a later event can retry after the worker finishes");
+        play.end();
+        String marker = "\n" + PlayProtection.MARKER;
+        check(PlayProtection.succeeded("output" + marker + "0\n") && PlayProtection.succeeded(marker + "0\r\n"),
+                "Play force-stop accepts a final zero exit marker");
+        check(!PlayProtection.succeeded(null) && !PlayProtection.succeeded("")
+                && !PlayProtection.succeeded(marker + "1\n") && !PlayProtection.succeeded(marker + "00\n")
+                && !PlayProtection.succeeded(marker + "0\nmore") && !PlayProtection.succeeded(marker + "0"),
+                "missing, malformed, nonzero or non-final Play exit markers fail");
+
         System.out.println(failures == 0 ? "All checks passed." : failures + " check(s) failed.");
         System.exit(failures == 0 ? 0 : 1);
     }
